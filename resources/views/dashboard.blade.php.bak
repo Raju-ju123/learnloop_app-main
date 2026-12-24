@@ -1,0 +1,162 @@
+@extends('layouts.app')
+@section('content')
+
+@php
+    $userNotifRegs = \App\Models\SessionRegistration::with(['session.mentor', 'session.course'])
+        ->where('student_id', auth()->id())
+        ->latest()
+        ->take(3)
+        ->get();
+@endphp
+@if($userNotifRegs->isNotEmpty())
+<div class="max-w-[1400px] mx-auto mb-6">
+    <div class="card-3d p-5 space-y-3">
+        <div class="flex items-center justify-between">
+            <div>
+                <h2 class="text-sm font-extrabold text-[#14213D]">Notifikasi Sesi Mentoring Anda</h2>
+                <p class="text-[11px] text-slate-500">Status persetujuan (ACC) pendaftaran sesi dari Mentor</p>
+            </div>
+            <a href="{{ route('sessions.index') }}" class="text-xs font-extrabold text-[#1677D2] hover:underline">Lihat Sesi &rarr;</a>
+<a href="{{ route('student.profile.edit') }}" class="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-xs font-extrabold transition {{ request()->routeIs('student.profile.*') ? 'bg-[#1677D2] text-white shadow-sm' : 'text-slate-300 hover:bg-white/10 hover:text-white' }}">
+    <span class="flex items-center gap-3">
+        <span>✏️</span>
+        <span>Edit Profil</span>
+    </span>
+</a>
+        </div>
+        <div class="space-y-2">
+            @foreach($userNotifRegs as $unr)
+                @php
+                    $st = $unr->status ?? 'pending';
+                    $label = $st === 'approved' ? 'Diterima Mentor' : ($st === 'rejected' ? 'Ditolak Mentor' : 'Menunggu ACC Mentor');
+                    $tone = $st === 'approved' ? 'bg-emerald-100 text-emerald-800' : ($st === 'rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800');
+                @endphp
+                <div class="p-3 rounded-xl bg-[#F4F7FC] border border-slate-200/80 flex items-center justify-between gap-3">
+                    <div>
+                        <p class="text-xs font-extrabold text-[#14213D]">{{ $unr->session->topic ?? ($unr->session->course->name ?? 'Sesi Mentoring') }}</p>
+                        <p class="text-[11px] text-slate-500">Mentor: {{ $unr->session->mentor->name ?? 'Mentor' }}</p>
+                    </div>
+                    <span class="text-[10px] font-extrabold px-2.5 py-1 rounded-lg {{ $tone }}">{{ $label }}</span>
+                </div>
+            @endforeach
+        </div>
+    </div>
+</div>
+@endif<div class="max-w-[1400px] mx-auto mb-5 card-3d p-4 flex flex-wrap items-center justify-between gap-3">
+    <div>
+        <span class="text-[10px] font-extrabold uppercase bg-[#1677D2]/10 text-[#1677D2] px-2.5 py-1 rounded-lg">Akses Cepat Belajar</span>
+        <p class="text-xs text-slate-500 mt-1">Temukan partner study match 1-on-1, daftar sesi mentor, atau atur jadwal luang.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+        @if(\Illuminate\Support\Facades\Route::has('matches.index'))
+            <a href="{{ route('matches.index') }}" class="btn-3d bg-[#1677D2] text-white px-4 py-2 text-xs font-extrabold">Cari Partner Belajar</a>
+        @endif
+        <a href="{{ route('sessions.index') }}" class="btn-3d bg-[#14213D] text-white px-4 py-2 text-xs font-extrabold">Cari Mentor Kampus</a>
+    </div>
+</div>
+<div class="space-y-6">
+    <!-- Banner 3D User -->
+    <div class="card-3d p-6 bg-gradient-to-r from-[#1565C0] via-[#1976D2] to-sky-600 text-white border-0 flex flex-wrap items-center justify-between gap-4">
+        <div>
+            <span class="text-[10px] font-extrabold uppercase tracking-widest bg-white/15 px-3 py-1 rounded-full">Dashboard Mahasiswa (User)</span>
+            <h1 class="text-2xl font-extrabold mt-2">Halo, {{ auth()->user()->name }}!</h1>
+@php
+    $uMatch = auth()->user();
+    $uTokens = function_exists('learnloop_extract_user_tokens') ? learnloop_extract_user_tokens($uMatch) : [];
+@endphp
+<div class="mb-5 p-4 rounded-2xl bg-sky-50/80 border border-sky-200/80 flex flex-wrap items-center justify-between gap-3">
+    <div class="text-xs">
+        <span class="font-extrabold text-[#14213D]">Pencocokan Berbasis Biodata Profil Anda:</span>
+        @if(!empty($uMatch->skills_summary) || !empty($uMatch->prodi) || !empty($uMatch->semester))
+            <span class="text-slate-600">
+                {{ $uMatch->prodi ? 'Prodi/Kelas: ' . $uMatch->prodi . ' • ' : '' }}
+                {{ $uMatch->semester ? $uMatch->semester . ' • ' : '' }}
+                {{ $uMatch->skills_summary ? 'Keahlian/MK: ' . $uMatch->skills_summary : '' }}
+            </span>
+        @else
+            <span class="text-amber-700 font-semibold">Biodata keahlian/prodi/semester masih kosong — lengkapi di Edit Profil agar hasil makin presisi.</span>
+        @endif
+    </div>
+    @if(\Illuminate\Support\Facades\Route::has('student.profile.edit'))
+    @endif
+</div>
+            <p class="text-xs text-sky-100 mt-1">NIM {{ auth()->user()->nim }} &bull; Semester {{ auth()->user()->semester ?? '-' }} &bull; Umur {{ auth()->user()->age ?? '-' }} tahun</p>
+        </div>
+        <div class="flex flex-wrap gap-2.5">
+            <a href="{{ route('profile.skills.edit') }}" class="btn-3d bg-white text-[#1976D2] px-4 py-2 rounded-xl text-xs font-extrabold">+ Atur MK &amp; Jadwal Luang</a>
+            <a href="{{ route('student.partners') }}" class="btn-3d bg-amber-400 text-slate-900 px-4 py-2 rounded-xl text-xs font-extrabold">Cari Partner 1-on-1</a>
+        </div>
+    </div>
+    <!-- 3 Kartu Ringkasan -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="card-3d p-5">
+            <p class="text-[11px] font-extrabold uppercase text-slate-400">MK Dipelajari / Dibutuhkan</p>
+            <p class="text-3xl font-extrabold text-[#1976D2] mt-2">{{ isset($neededSkills) ? $neededSkills->count() : 0 }}</p>
+            <p class="text-xs text-slate-500 mt-1">Mata kuliah target belajar</p>
+        </div>
+        <div class="card-3d p-5">
+            <p class="text-[11px] font-extrabold uppercase text-slate-400">Partner Study Match</p>
+            <p class="text-3xl font-extrabold text-emerald-600 mt-2">{{ isset($matches) ? $matches->count() : 0 }}</p>
+            <p class="text-xs text-slate-500 mt-1">Koneksi belajar 1-on-1</p>
+        </div>
+        <div class="card-3d p-5">
+            <p class="text-[11px] font-extrabold uppercase text-slate-400">Rating Reputasi Belajar</p>
+            <p class="text-3xl font-extrabold text-amber-500 mt-2">★ {{ isset($avgRating) && $avgRating ? number_format($avgRating, 1) : '5.0' }}</p>
+            <p class="text-xs text-slate-500 mt-1">Evaluasi rekan &amp; mentor</p>
+        </div>
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Mata Kuliah & Jadwal Luang -->
+        <div class="card-3d p-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 class="text-base font-extrabold text-slate-900">Mata Kuliah &amp; Jadwal Luang Anda</h2>
+                <a href="{{ route('profile.skills.edit') }}" class="text-xs font-bold text-[#1976D2] hover:underline">Ubah &rarr;</a>
+            </div>
+            <div>
+                <p class="text-xs font-bold text-slate-500 mb-2">Mata Kuliah yang Dipelajari:</p>
+                <div class="flex flex-wrap gap-2">
+                    @forelse($neededSkills ?? [] as $sk)
+                        <span class="text-xs font-extrabold bg-sky-100 text-[#1976D2] px-3 py-1 rounded-full">{{ $sk->course->name ?? '-' }}</span>
+                    @empty
+                        <span class="text-xs text-slate-400">Belum memilih mata kuliah. Klik "Atur MK &amp; Jadwal Luang".</span>
+                    @endforelse
+                </div>
+            </div>
+            <div>
+                <p class="text-xs font-bold text-slate-500 mb-2">Jadwal Luang Aktif:</p>
+                <div class="space-y-1.5">
+                    @forelse($availabilities ?? [] as $av)
+                        <div class="flex items-center justify-between text-xs p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                            <span class="font-bold text-slate-800">{{ $av->day_of_week }}</span>
+                            <span class="text-slate-600">{{ substr($av->start_time, 0, 5) }} - {{ substr($av->end_time, 0, 5) }}</span>
+                        </div>
+                    @empty
+                        <p class="text-xs text-slate-400">Belum ada jadwal luang ditambahkan.</p>
+                    @endforelse
+                </div>
+            </div>
+        </div>
+        <!-- Sesi Mentor Tersedia -->
+        <div class="card-3d p-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 class="text-base font-extrabold text-slate-900">Sesi Mentor Kampus Terdekat</h2>
+                <a href="{{ route('sessions.index') }}" class="text-xs font-bold text-[#1976D2] hover:underline">Lihat Semua &rarr;</a>
+            </div>
+            <div class="space-y-3">
+                @forelse($upcomingSessions ?? [] as $ses)
+                    <div class="p-3.5 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-3">
+                        <div>
+                            <span class="text-[10px] font-extrabold uppercase bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">{{ $ses->course->name ?? 'Umum' }}</span>
+                            <p class="text-sm font-extrabold text-slate-900 mt-1">{{ $ses->topic }}</p>
+                            <p class="text-[11px] text-slate-500">Mentor: {{ $ses->mentor->name ?? '-' }} &bull; {{ $ses->session_date }}</p>
+                        </div>
+                        <a href="{{ route('sessions.index') }}" class="btn-3d bg-indigo-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold shrink-0">Detail</a>
+                    </div>
+                @empty
+                    <p class="text-xs text-slate-400">Belum ada sesi mentor terdekat.</p>
+                @endforelse
+            </div>
+        </div>
+    </div>
+</div>
+@endsection

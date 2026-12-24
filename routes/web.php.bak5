@@ -1,0 +1,989 @@
+<?php
+use App\Http\Controllers\AccountProfileController;
+use App\Http\Controllers\AdminController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\FeedbackController;
+use App\Http\Controllers\MatchMessageController;
+use App\Http\Controllers\MentorSessionController;
+use App\Http\Controllers\ProfileSkillController;
+use App\Http\Controllers\RoleAuthController;
+use App\Http\Controllers\MatchingController;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
+// Halaman Depan Khusus User (Login User, Daftar Akun User Mandiri, & Login Mentor)
+Route::get('/', [RoleAuthController::class, 'showPortal'])->name('portal');
+Route::get('/login', [RoleAuthController::class, 'showPortal'])->name('login');
+Route::get('/register', [RoleAuthController::class, 'showPortal'])->name('register');
+Route::post('/portal/login', [RoleAuthController::class, 'loginByRole'])->name('portal.login');
+Route::post('/portal/register-user', [RoleAuthController::class, 'registerUser'])->name('portal.register.user');
+Route::post('/logout', [RoleAuthController::class, 'logout'])->name('logout');
+Route::middleware('auth')->group(function () {
+    Route::get('/dashboard', function (Request $request) {
+        $user = $request->user();
+        if ($user->role === 'admin') {
+            return redirect()->route('admin.index');
+        }
+        if ($user->role === 'mentor' || $user->is_verified_mentor) {
+            return redirect()->route('mentor.dashboard');
+        }
+        return app(DashboardController::class)->index($request);
+    })->name('dashboard');
+    Route::get('/mentor/dashboard', function (Request $request) {
+        $user = $request->user();
+        if ($user->role !== 'mentor' && !$user->is_verified_mentor && $user->role !== 'admin') {
+            return redirect()->route('dashboard');
+        }
+        $mySessions = \App\Models\MentorSession::with(['course', 'registrations.student'])
+            ->where('mentor_id', $user->id)
+            ->orderByDesc('session_date')
+            ->get();
+        $approvedApp = \App\Models\MentorApplication::where('user_id', $user->id)->where('status', 'approved')->latest()->first();
+        $courses = \App\Models\Course::orderBy('name')->get();
+        return view('mentor.dashboard', compact('user', 'mySessions', 'approvedApp', 'courses'));
+    })->name('mentor.dashboard');
+    Route::post('/profile/account', [AccountProfileController::class, 'update'])->name('profile.account.update');
+    Route::get('/profile/skills', [ProfileSkillController::class, 'edit'])->name('profile.skills.edit');
+    Route::post('/profile/skills', [ProfileSkillController::class, 'update'])->name('profile.skills.update');
+    Route::get('/matching', [MatchingController::class, 'index'])->name('matching.index');
+    Route::post('/matching/find', [MatchingController::class, 'find'])->name('matching.find');
+    Route::post('/matching/{studyMatch}/accept', [MatchingController::class, 'accept'])->name('matching.accept');
+    Route::post('/matching/{studyMatch}/complete', [MatchingController::class, 'complete'])->name('matching.complete');
+    Route::post('/matching/{studyMatch}/messages', [MatchMessageController::class, 'store'])->name('matching.messages.store');
+    Route::get('/sessions', [MentorSessionController::class, 'index'])->name('sessions.index');
+    Route::post('/sessions', [MentorSessionController::class, 'store'])->name('sessions.store');
+    Route::post('/sessions/{mentorSession}/register', [MentorSessionController::class, 'register'])->name('sessions.register');
+    Route::post('/sessions/{mentorSession}/join', [MentorSessionController::class, 'register'])->name('sessions.join');
+    Route::post('/sessions/{mentorSession}/checkin', [MentorSessionController::class, 'checkIn'])->name('sessions.checkin');
+    Route::post('/sessions/registrations/{registration}/approve', [MentorSessionController::class, 'approveRegistration'])->name('sessions.registrations.approve');
+    Route::post('/sessions/registrations/{registration}/reject', [MentorSessionController::class, 'rejectRegistration'])->name('sessions.registrations.reject');
+    Route::get('/sessions/{mentorSession}/checkin', fn () => redirect()->route('sessions.index'));
+    Route::post('/feedback', [FeedbackController::class, 'store'])->name('feedback.store');
+    Route::get('/admin', [AdminController::class, 'index'])->name('admin.index');
+    Route::post('/admin/mentors/register', [AdminController::class, 'registerMentorByAdmin'])->name('admin.mentors.register');
+    Route::post('/admin/mentors/{user}/verify', [AdminController::class, 'verifyMentor'])->name('admin.mentors.verify');
+    Route::post('/admin/applications/{application}/approve', [AdminController::class, 'approveApplication'])->name('admin.applications.approve');
+    Route::post('/admin/applications/{application}/reject', [AdminController::class, 'rejectApplication'])->name('admin.applications.reject');
+});
+Route::post('/admin/mentor/assign-course', [\App\Http\Controllers\AdminController::class, 'assignMentorCourse'])->middleware(['auth'])->name('admin.mentor.course');
+
+Route::post('/admin/users/{user}/toggle-mentor', [\App\Http\Controllers\AdminController::class, 'toggleMentorRole'])->middleware(['auth'])->name('admin.mentor.toggle');
+Route::delete('/admin/mentor-skills/{skillId}', [\App\Http\Controllers\AdminController::class, 'removeMentorCourse'])->middleware(['auth'])->name('admin.mentor.skill.delete');
+Route::get('/admin/notifications', function () {
+    $mentorSkills = \App\Models\UserSkill::with(['user', 'course'])
+        ->where('type', 'mastered')
+        ->latest()
+        ->take(12)
+        ->get();
+    $recentRegs = \App\Models\SessionRegistration::with(['student', 'session.course'])
+        ->latest()
+        ->take(6)
+        ->get();
+    $recentMatches = \App\Models\StudyMatch::with(['studentA', 'studentB'])
+        ->latest()
+        ->take(5)
+        ->get();
+    $studentSkills = \App\Models\UserSkill::with(['user', 'course'])
+        ->where('type', 'needed')
+        ->latest()
+        ->take(5)
+        ->get();
+    $pendingMentorItems = collect();
+    $verifiedMentorItems = collect();
+    foreach ($mentorSkills as $sk) {
+        $u = $sk->user;
+        $isVerified = $u && ($u->role === 'mentor' || (bool) $u->is_verified_mentor);
+        $entry = [
+            'user' => $u,
+            'course_id' => $sk->course_id,
+            'title' => ($u->name ?? 'Calon Mentor') . ' — MK Ajar: ' . ($sk->course->name ?? 'MK'),
+            'subtitle' => $isVerified ? 'Mata kuliah ajar sudah aktif & terverifikasi' : 'Menunggu verifikasi mentor & MK ajar',
+            'badge' => $isVerified ? 'SUDAH DIVERIFIKASI' : 'PERLU VERIFIKASI',
+            'time' => optional($sk->created_at)->diffForHumans() ?? 'Baru saja',
+        ];
+        if ($isVerified) {
+            $verifiedMentorItems->push($entry);
+        } else {
+            $pendingMentorItems->push($entry);
+        }
+    }
+    $activityItems = collect();
+    foreach ($recentRegs as $r) {
+        $activityItems->push([
+            'title' => ($r->student->name ?? 'Mahasiswa') . ' mendaftar sesi ' . ($r->session->course->name ?? 'Mentoring'),
+            'subtitle' => 'Status: ' . strtoupper($r->status ?? 'pending'),
+            'badge' => 'SESI MENTOR',
+            'time' => optional($r->created_at)->diffForHumans() ?? 'Baru saja',
+            'tone' => 'bg-amber-100 text-amber-800',
+        ]);
+    }
+    foreach ($recentMatches as $mt) {
+        $activityItems->push([
+            'title' => 'Study Match: ' . ($mt->studentA->name ?? 'User A') . ' & ' . ($mt->studentB->name ?? 'User B'),
+            'subtitle' => 'Jadwal: ' . ($mt->matched_day ?? '-') . ' (' . ($mt->matched_time_slot ?? '-') . ')',
+            'badge' => 'STUDY MATCH',
+            'time' => optional($mt->created_at)->diffForHumans() ?? 'Baru saja',
+            'tone' => 'bg-sky-100 text-[#1976D2]',
+        ]);
+    }
+    foreach ($studentSkills as $sk) {
+        $activityItems->push([
+            'title' => ($sk->user->name ?? 'Mahasiswa') . ' memilih MK belajar ' . ($sk->course->name ?? 'MK'),
+            'subtitle' => 'Aktivitas belajar mahasiswa (tidak perlu verifikasi)',
+            'badge' => 'MAHASISWA',
+            'time' => optional($sk->created_at)->diffForHumans() ?? 'Baru saja',
+            'tone' => 'bg-slate-100 text-slate-700',
+        ]);
+    }
+    return view('admin.notifications', [
+        'pendingMentorItems' => $pendingMentorItems,
+        'verifiedMentorItems' => $verifiedMentorItems,
+        'activityItems' => $activityItems->take(10),
+    ]);
+})->middleware(['auth'])->name('admin.notifications');
+Route::get('/admin/mentors', function () {
+    $users = \App\Models\User::with(['masteredSkills.course'])->where('role', '!=', 'admin')->latest()->get();
+    $mentorList = $users->filter(fn($u) => $u->role === 'mentor' || (bool) $u->is_verified_mentor);
+    $courses = \App\Models\Course::orderBy('name')->get();
+    return view('admin.mentors', compact('mentorList', 'courses'));
+})->middleware(['auth'])->name('admin.mentors');
+Route::get('/admin/users', function () {
+    $users = \App\Models\User::with(['neededSkills.course'])->where('role', '!=', 'admin')->latest()->get();
+    $studentList = $users->reject(fn($u) => $u->role === 'mentor' || (bool) $u->is_verified_mentor);
+    return view('admin.users', compact('studentList'));
+})->middleware(['auth'])->name('admin.users');
+\Illuminate\Support\Facades\View::composer('mentor.dashboard', function ($view) {
+    $user = auth()->user();
+    if (!$user) {
+        return;
+    }
+    $data = $view->getData();
+    if (!isset($data['masteredSkills'])) {
+        $masteredSkills = \App\Models\UserSkill::with('course')
+            ->where('user_id', $user->id)
+            ->where('type', 'mastered')
+            ->get();
+        $view->with('masteredSkills', $masteredSkills);
+    } else {
+        $masteredSkills = $data['masteredSkills'];
+    }
+    if (!isset($data['mySessions'])) {
+        $mySessions = \App\Models\MentorSession::with(['course', 'registrations.student'])
+            ->where('mentor_id', $user->id)
+            ->latest()
+            ->get();
+        $view->with('mySessions', $mySessions);
+    } else {
+        $mySessions = $data['mySessions'];
+    }
+    $userRegNotifs = collect();
+    foreach ($mySessions as $ses) {
+        foreach ($ses->registrations as $reg) {
+            $userRegNotifs->push([
+                'student_name' => $reg->student->name ?? 'Mahasiswa',
+                'nim' => $reg->student->nim ?? '-',
+                'topic' => $ses->topic ?? ($ses->course->name ?? 'Sesi Mentoring'),
+                'status' => $reg->status ?? 'pending',
+                'time' => optional($reg->created_at)->diffForHumans() ?? 'Baru saja',
+            ]);
+        }
+    }
+    $adminVerifNotifs = collect();
+    foreach ($masteredSkills as $ms) {
+        $adminVerifNotifs->push([
+            'title' => 'Pengajuan MK Ajar "' . ($ms->course->name ?? 'Mata Kuliah') . '" diverifikasi Admin',
+            'subtitle' => 'Nilai / Bukti: ' . ($ms->grade ?? 'A') . ' • Aktif mengajar',
+            'time' => optional($ms->updated_at ?? $ms->created_at)->diffForHumans() ?? 'Terverifikasi',
+        ]);
+    }
+    if ($adminVerifNotifs->isEmpty() && ($user->role === 'mentor' || (bool) $user->is_verified_mentor)) {
+        $adminVerifNotifs->push([
+            'title' => 'Akun Mentor Anda telah diverifikasi oleh Admin Prodi',
+            'subtitle' => 'Status aktif • Siap membuka sesi bimbingan',
+            'time' => 'Aktif',
+        ]);
+    }
+    $view->with('userRegNotifs', $userRegNotifs->take(6));
+    $view->with('adminVerifNotifs', $adminVerifNotifs->take(6));
+});
+
+Route::middleware(['auth'])->get('/mentor/notifications', function () {
+    $user = auth()->user();
+    if (!in_array($user->role, ['mentor', 'admin'])) {
+        abort(403, 'Akses khusus Mentor.');
+    }
+    $userRegistrations = \App\Models\SessionRegistration::with(['student', 'session.course'])
+        ->whereHas('session', function ($q) use ($user) {
+            $q->where('mentor_id', $user->id);
+        })
+        ->latest()
+        ->get();
+    $verifiedSkills = \App\Models\UserSkill::with('course')
+        ->where('user_id', $user->id)
+        ->where('type', 'mastered')
+        ->latest()
+        ->get();
+    return view('mentor.notifications', compact('userRegistrations', 'verifiedSkills'));
+})->name('mentor.notifications');
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/admin/mentors/create', function () {
+        if (auth()->user()->role !== 'admin') {
+            abort(403, 'Pembuatan akun mentor hanya dapat dilakukan oleh Admin.');
+        }
+        $courses = class_exists(\App\Models\Course::class) ? \App\Models\Course::orderBy('name')->get() : collect();
+        return view('admin.mentors.create', compact('courses'));
+    })->name('admin.mentors.create');
+    Route::post('/admin/mentors', function (\Illuminate\Http\Request $request) {
+        if (auth()->user()->role !== 'admin') {
+            abort(403, 'Pembuatan akun mentor hanya dapat dilakukan oleh Admin.');
+        }
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'nim' => ['required', 'string', 'max:50', 'unique:users,nim'],
+            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'password' => ['required', 'string', 'min:6'],
+            'course_name' => ['nullable', 'string', 'max:255'],
+        ]);
+        $userData = [
+            'name' => $validated['name'],
+            'nim' => $validated['nim'],
+            'email' => $validated['email'],
+            'password' => \Illuminate\Support\Facades\Hash::make($validated['password']),
+            'role' => 'mentor',
+        ];
+        if (\Illuminate\Support\Facades\Schema::hasColumn('users', 'is_verified_mentor')) {
+            $userData['is_verified_mentor'] = true;
+        }
+        $mentor = \App\Models\User::create($userData);
+        $typedCourse = trim($validated['course_name'] ?? '');
+        if ($typedCourse !== '' && class_exists(\App\Models\Course::class) && class_exists(\App\Models\UserSkill::class)) {
+            $course = \App\Models\Course::whereRaw('LOWER(name) = ?', [mb_strtolower($typedCourse)])->first();
+            if (!$course) {
+                $courseData = ['name' => $typedCourse];
+                if (\Illuminate\Support\Facades\Schema::hasColumn('courses', 'code')) {
+                    $courseData['code'] = 'MK' . strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $typedCourse), 0, 3)) . rand(100, 999);
+                }
+                if (\Illuminate\Support\Facades\Schema::hasColumn('courses', 'credits')) {
+                    $courseData['credits'] = 3;
+                }
+                $course = \App\Models\Course::create($courseData);
+            }
+            $skillData = [
+                'user_id' => $mentor->id,
+                'course_id' => $course->id,
+                'type' => 'mastered',
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('user_skills', 'grade')) {
+                $skillData['grade'] = 'A';
+            }
+            \App\Models\UserSkill::create($skillData);
+        }
+        return redirect()->route('admin.mentors.create')->with('success', 'Akun mentor "' . $mentor->name . '" berhasil dibuat dan langsung aktif.');
+    })->name('admin.mentors.store');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::post('/admin/sessions/{session}/approve', function (\App\Models\MentorSession $session) {
+        if (auth()->user()->role !== 'admin') {
+            abort(403);
+        }
+        $session->status = 'approved';
+        $session->save();
+        return back()->with('success', 'Sesi mentoring "' . $session->topic . '" telah disetujui (ACC) dan dipublikasikan ke mahasiswa.');
+    })->name('admin.sessions.approve');
+    Route::post('/admin/sessions/{session}/reject', function (\App\Models\MentorSession $session) {
+        if (auth()->user()->role !== 'admin') {
+            abort(403);
+        }
+        $session->status = 'rejected';
+        $session->save();
+        return back()->with('success', 'Pengajuan sesi "' . $session->topic . '" ditolak.');
+    })->name('admin.sessions.reject');
+});
+
+Route::middleware(['auth'])->group(function () {
+    // Hapus satuan / bersihkan notifikasi pengajuan sesi di Admin
+    Route::post('/admin/notifications/session/{session}/dismiss', function (\App\Models\MentorSession $session) {
+        if (auth()->user()->role !== 'admin') abort(403);
+        $session->admin_notif_hidden = true;
+        $session->save();
+        return back()->with('success', 'Notifikasi pengajuan sesi dihapus dari daftar.');
+    })->name('admin.notifications.session.dismiss');
+    Route::post('/admin/notifications/clear', function () {
+        if (auth()->user()->role !== 'admin') abort(403);
+        \App\Models\MentorSession::whereIn('status', ['approved', 'rejected'])
+            ->update(['admin_notif_hidden' => true]);
+        return back()->with('success', 'Riwayat notifikasi yang sudah diproses berhasil dibersihkan.');
+    })->name('admin.notifications.clear');
+    // Hapus satuan / bersihkan notifikasi di Mentor
+    Route::post('/mentor/notifications/session/{session}/dismiss', function (\App\Models\MentorSession $session) {
+        if ((int) $session->mentor_id !== (int) auth()->id()) abort(403);
+        $session->mentor_notif_hidden = true;
+        $session->save();
+        return back()->with('success', 'Notifikasi status sesi dihapus.');
+    })->name('mentor.notifications.session.dismiss');
+    Route::post('/mentor/notifications/clear', function () {
+        $uid = auth()->id();
+        \App\Models\MentorSession::where('mentor_id', $uid)
+            ->whereIn('status', ['approved', 'rejected'])
+            ->update(['mentor_notif_hidden' => true]);
+        if (\Illuminate\Support\Facades\Schema::hasColumn('session_registrations', 'mentor_notif_hidden')) {
+            \App\Models\SessionRegistration::whereHas('session', fn($q) => $q->where('mentor_id', $uid))
+                ->whereIn('status', ['approved', 'rejected'])
+                ->update(['mentor_notif_hidden' => true]);
+        }
+        return back()->with('success', 'Riwayat notifikasi Mentor yang sudah selesai berhasil dibersihkan.');
+    })->name('mentor.notifications.clear');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/student/partners', function (\Illuminate\Http\Request $request) {
+        $uid = auth()->id();
+        $q = trim((string) $request->query('q', ''));
+        $onlyMatch = $request->boolean('only_match');
+        // Ambil MK yang dipelajari / dibutuhkan user login
+        $myCourseIds = class_exists(\App\Models\UserSkill::class)
+            ? \App\Models\UserSkill::where('user_id', $uid)->pluck('course_id')->unique()->toArray()
+            : [];
+        $mySchedules = \Illuminate\Support\Facades\Schema::hasTable('user_schedules')
+            ? \Illuminate\Support\Facades\DB::table('user_schedules')->where('user_id', $uid)->get()
+            : collect();
+        $students = \App\Models\User::where('id', '!=', $uid)
+            ->whereIn('role', ['student', 'user'])
+            ->get()
+            ->map(function ($st) use ($myCourseIds, $mySchedules) {
+                $theirSkills = class_exists(\App\Models\UserSkill::class)
+                    ? \App\Models\UserSkill::with('course')->where('user_id', $st->id)->get()
+                    : collect();
+                $theirCourseIds = $theirSkills->pluck('course_id')->unique()->toArray();
+                $sharedCourseIds = array_intersect($myCourseIds, $theirCourseIds);
+                $sharedCourseNames = $theirSkills->whereIn('course_id', $sharedCourseIds)
+                    ->map(fn($s) => $s->course->name ?? null)
+                    ->filter()
+                    ->unique()
+                    ->values();
+                $allCourseNames = $theirSkills->map(fn($s) => $s->course->name ?? null)
+                    ->filter()
+                    ->unique()
+                    ->values();
+                // Hitung kecocokan jadwal luang jika tabel tersedia
+                $sharedDays = collect();
+                if ($mySchedules->isNotEmpty() && \Illuminate\Support\Facades\Schema::hasTable('user_schedules')) {
+                    $theirSchedules = \Illuminate\Support\Facades\DB::table('user_schedules')->where('user_id', $st->id)->get();
+                    $myDays = $mySchedules->pluck('day')->filter()->unique();
+                    $theirDays = $theirSchedules->pluck('day')->filter()->unique();
+                    $sharedDays = $myDays->intersect($theirDays)->values();
+                }
+                // Hitung skor kecocokan (0 - 100%)
+                $score = 40; // skor dasar sesama mahasiswa aktif
+                if (count($myCourseIds) > 0 && count($sharedCourseIds) > 0) {
+                    $score += min(45, (int) round((count($sharedCourseIds) / count($myCourseIds)) * 45));
+                } elseif (count($sharedCourseIds) > 0) {
+                    $score += 35;
+                }
+                if ($sharedDays->isNotEmpty()) {
+                    $score += 15;
+                }
+                $st->match_score = min(100, $score);
+                $st->shared_courses = $sharedCourseNames;
+                $st->all_courses = $allCourseNames;
+                $st->shared_days = $sharedDays;
+                $st->is_recommended = count($sharedCourseIds) > 0 || $sharedDays->isNotEmpty();
+                return $st;
+            })
+            ->filter(function ($st) use ($q, $onlyMatch) {
+                if ($onlyMatch && !$st->is_recommended) {
+                    return false;
+                }
+                if ($q !== '') {
+                    $needle = mb_strtolower($q);
+                    $haystack = mb_strtolower(
+                        ($st->name ?? '') . ' ' .
+                        ($st->nim ?? '') . ' ' .
+                        $st->all_courses->implode(' ')
+                    );
+                    return str_contains($haystack, $needle);
+                }
+                return true;
+            })
+            ->sortByDesc('match_score')
+            ->values();
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        $myMatches = \Illuminate\Support\Facades\DB::table($table)
+            ->where(function ($query) use ($uid) {
+                $query->where('requester_id', $uid)->orWhere('partner_id', $uid);
+            })
+            ->get();
+        return view('student.partners', compact('students', 'myMatches', 'q', 'onlyMatch'));
+    })->name('student.partners');
+    Route::post('/student/partners/request', function (\Illuminate\Http\Request $request) {
+        $request->validate([
+            'partner_id' => ['required', 'integer', 'exists:users,id'],
+            'topic' => ['required', 'string', 'max:255'],
+        ]);
+        $uid = auth()->id();
+        $pid = (int) $request->input('partner_id');
+        if ($uid === $pid) {
+            return back()->with('error', 'Tidak dapat mengajukan kerja sama ke diri sendiri.');
+        }
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        $exists = \Illuminate\Support\Facades\DB::table($table)
+            ->where(function ($q) use ($uid, $pid) {
+                $q->where(fn($a) => $a->where('requester_id', $uid)->where('partner_id', $pid))
+                  ->orWhere(fn($b) => $b->where('requester_id', $pid)->where('partner_id', $uid));
+            })
+            ->whereIn('status', ['pending', 'accepted', 'approved'])
+            ->exists();
+        if ($exists) {
+            return back()->with('error', 'Permintaan kerja sama dengan mahasiswa ini sudah ada.');
+        }
+        $insertData = [
+            'requester_id' => $uid,
+            'partner_id' => $pid,
+            'topic' => trim($request->input('topic')),
+            'status' => 'pending',
+            'student_notif_hidden' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ];
+        $tableCols = \Illuminate\Support\Facades\Schema::getColumnListing($table);
+        if (in_array('student_a_id', $tableCols)) {
+            $insertData['student_a_id'] = $uid;
+        }
+        if (in_array('student_b_id', $tableCols)) {
+            $insertData['student_b_id'] = $pid;
+        }
+        if (in_array('course_id', $tableCols)) {
+            $course = \App\Models\Course::where('name', 'like', '%' . trim($request->input('topic')) . '%')->first()
+                ?? \App\Models\Course::first();
+            $insertData['course_id'] = $course ? $course->id : 1;
+        }
+        if (in_array('match_score', $tableCols)) {
+            $insertData['match_score'] = 85;
+        }
+        $course = \App\Models\Course::where('name', 'like', '%' . trim($request->input('topic')) . '%')->first()
+            ?? \App\Models\Course::first();
+        $defaultCourseId = $course ? $course->id : 1;
+        $pragmaCols = \Illuminate\Support\Facades\DB::select("PRAGMA table_info({$table})");
+        foreach ($pragmaCols as $colInfo) {
+            $colName = $colInfo->name;
+            if ($colInfo->pk || array_key_exists($colName, $insertData)) {
+                continue;
+            }
+            if ($colInfo->notnull && $colInfo->dflt_value === null) {
+                $colType = strtoupper($colInfo->type ?? '');
+                if (str_contains($colName, 'course')) {
+                    $insertData[$colName] = $defaultCourseId;
+                } elseif (str_contains($colName, 'student_a') || str_contains($colName, 'requester')) {
+                    $insertData[$colName] = $uid;
+                } elseif (str_contains($colName, 'student_b') || str_contains($colName, 'partner')) {
+                    $insertData[$colName] = $pid;
+                } elseif (str_contains($colType, 'INT') || str_contains($colType, 'REAL') || str_contains($colType, 'NUM')) {
+                    $insertData[$colName] = 0;
+                } else {
+                    $insertData[$colName] = trim($request->input('topic')) ?: '-';
+                }
+            }
+        }
+        \Illuminate\Support\Facades\DB::table($table)->insert($insertData);
+        return back()->with('success', 'Permintaan kerja sama belajar berhasil dikirim! Tunggu persetujuan partner di menu Notifikasi.');
+    })->name('student.partners.request');
+    Route::post('/student/partners/{id}/approve', function ($id) {
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        \Illuminate\Support\Facades\DB::table($table)
+            ->where('id', $id)
+            ->where('partner_id', auth()->id())
+            ->update(['status' => 'accepted', 'student_notif_hidden' => false, 'updated_at' => now()]);
+        return back()->with('success', 'Permintaan kerja sama partner berhasil disetujui!');
+    })->name('student.partners.approve');
+    Route::post('/student/partners/{id}/reject', function ($id) {
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        \Illuminate\Support\Facades\DB::table($table)
+            ->where('id', $id)
+            ->where('partner_id', auth()->id())
+            ->update(['status' => 'rejected', 'student_notif_hidden' => false, 'updated_at' => now()]);
+        return back()->with('success', 'Permintaan kerja sama partner ditolak.');
+    })->name('student.partners.reject');
+    Route::get('/student/notifications', function () {
+        $uid = auth()->id();
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        $rawMatches = \Illuminate\Support\Facades\DB::table($table)
+            ->where(function ($q) use ($uid) {
+                $q->where('requester_id', $uid)->orWhere('partner_id', $uid);
+            })
+            ->where(function ($q) {
+                $q->where('student_notif_hidden', false)->orWhereNull('student_notif_hidden');
+            })
+            ->orderByDesc('updated_at')
+            ->get();
+        $userIds = $rawMatches->pluck('requester_id')->merge($rawMatches->pluck('partner_id'))->unique()->filter();
+        $usersMap = \App\Models\User::whereIn('id', $userIds)->get()->keyBy('id');
+        $partnerNotifs = $rawMatches->map(function ($m) use ($usersMap) {
+            $m->requester = $usersMap->get($m->requester_id);
+            $m->partner = $usersMap->get($m->partner_id);
+            return $m;
+        });
+        $mentorNotifs = \App\Models\SessionRegistration::with(['session.mentor', 'session.course'])
+            ->where('student_id', $uid)
+            ->where(function ($q) {
+                $q->where('student_notif_hidden', false)->orWhereNull('student_notif_hidden');
+            })
+            ->latest()
+            ->get();
+        return view('student.notifications', compact('partnerNotifs', 'mentorNotifs'));
+    })->name('student.notifications');
+    Route::post('/student/notifications/partner/{id}/dismiss', function ($id) {
+        $uid = auth()->id();
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        \Illuminate\Support\Facades\DB::table($table)
+            ->where('id', $id)
+            ->where(fn($q) => $q->where('requester_id', $uid)->orWhere('partner_id', $uid))
+            ->update(['student_notif_hidden' => true]);
+        return back()->with('success', 'Notifikasi partner dihapus.');
+    })->name('student.notifications.partner.dismiss');
+    Route::post('/student/notifications/mentor/{id}/dismiss', function ($id) {
+        \App\Models\SessionRegistration::where('id', $id)
+            ->where('student_id', auth()->id())
+            ->update(['student_notif_hidden' => true]);
+        return back()->with('success', 'Notifikasi sesi mentor dihapus.');
+    })->name('student.notifications.mentor.dismiss');
+    Route::post('/student/notifications/clear', function () {
+        $uid = auth()->id();
+        $table = \Illuminate\Support\Facades\Schema::hasTable('study_matches') ? 'study_matches' : 'partner_requests';
+        \Illuminate\Support\Facades\DB::table($table)
+            ->where(fn($q) => $q->where('requester_id', $uid)->orWhere('partner_id', $uid))
+            ->whereIn('status', ['accepted', 'approved', 'rejected'])
+            ->update(['student_notif_hidden' => true]);
+        \App\Models\SessionRegistration::where('student_id', $uid)
+            ->whereIn('status', ['approved', 'rejected'])
+            ->update(['student_notif_hidden' => true]);
+        return back()->with('success', 'Riwayat notifikasi yang sudah selesai berhasil dibersihkan.');
+    })->name('student.notifications.clear');
+});
+
+
+
+
+
+
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/chat', function () {
+        $user = auth()->user();
+        $uid = $user->id;
+        $role = $user->role ?? 'student';
+        $contacts = collect();
+        if (in_array($role, ['student', 'user'], true)) {
+            if (\Illuminate\Support\Facades\Schema::hasTable('study_matches')) {
+                $approvedMatches = \Illuminate\Support\Facades\DB::table('study_matches')
+                    ->where(function ($q) use ($uid) {
+                        $q->where('requester_id', $uid)
+                          ->orWhere('partner_id', $uid)
+                          ->orWhere('student_a_id', $uid)
+                          ->orWhere('student_b_id', $uid);
+                    })
+                    ->whereIn('status', ['accepted', 'approved'])
+                    ->orderByDesc('updated_at')
+                    ->get();
+                foreach ($approvedMatches as $m) {
+                    $reqId = $m->requester_id ?? ($m->student_a_id ?? null);
+                    $prtId = $m->partner_id ?? ($m->student_b_id ?? null);
+                    $otherId = ((int) $reqId === (int) $uid) ? $prtId : $reqId;
+                    $otherUser = \App\Models\User::find($otherId);
+                    if ($otherUser) {
+                        $contacts->push([
+                            'type' => 'partner',
+                            'room_id' => (int) $m->id,
+                            'badge' => 'PARTNER 1-ON-1',
+                            'name' => $otherUser->name . (!empty($otherUser->nim) ? ' (NIM ' . $otherUser->nim . ')' : ''),
+                            'subtitle' => 'Topik / Mata Kuliah: ' . ($m->topic ?? 'Belajar Bersama'),
+                        ]);
+                    }
+                }
+            }
+            if (\Illuminate\Support\Facades\Schema::hasTable('session_registrations')) {
+                $approvedRegs = \Illuminate\Support\Facades\DB::table('session_registrations')
+                    ->where('student_id', $uid)
+                    ->whereIn('status', ['accepted', 'approved'])
+                    ->orderByDesc('updated_at')
+                    ->get();
+                foreach ($approvedRegs as $reg) {
+                    $sesId = $reg->session_id ?? ($reg->mentor_session_id ?? null);
+                    $session = $sesId ? \App\Models\MentorSession::with(['mentor', 'course'])->find($sesId) : null;
+                    if ($session) {
+                        $contacts->push([
+                            'type' => 'session',
+                            'room_id' => (int) $session->id,
+                            'badge' => 'SESI MENTOR',
+                            'name' => ($session->mentor->name ?? 'Mentor') . ' — ' . ($session->topic ?? 'Sesi Bimbingan'),
+                            'subtitle' => 'Mata Kuliah: ' . ($session->course->name ?? '-') . ' • Jadwal: ' . ($session->session_date ?? '-'),
+                        ]);
+                    }
+                }
+            }
+        } elseif ($role === 'mentor') {
+            $mentorSessions = \App\Models\MentorSession::with(['course', 'registrations.student'])
+                ->where('mentor_id', $uid)
+                ->where('status', 'approved')
+                ->latest()
+                ->get();
+            foreach ($mentorSessions as $ms) {
+                $approvedStudents = $ms->registrations
+                    ? $ms->registrations->filter(fn($r) => in_array($r->status ?? 'pending', ['accepted', 'approved'], true))
+                    : collect();
+                $studentNames = $approvedStudents->map(fn($r) => $r->student->name ?? 'Mahasiswa')->filter()->implode(', ');
+                $subtitle = 'Mata Kuliah: ' . ($ms->course->name ?? '-')
+                    . ' • Jadwal: ' . ($ms->session_date ?? '-')
+                    . ($studentNames !== '' ? ' • Peserta ACC: ' . $studentNames : ' • Menunggu peserta di-ACC');
+                $contacts->push([
+                    'type' => 'session',
+                    'room_id' => (int) $ms->id,
+                    'badge' => 'DISKUSI SESI MENTOR',
+                    'name' => ($ms->topic ?? 'Sesi Bimbingan') . ' (' . $approvedStudents->count() . ' Peserta ACC)',
+                    'subtitle' => $subtitle,
+                ]);
+            }
+        } else {
+            // Admin dapat memantau ruang chat sesi yang sudah disetujui
+            $allApprovedSessions = \App\Models\MentorSession::with(['mentor', 'course'])
+                ->where('status', 'approved')
+                ->latest()
+                ->get();
+            foreach ($allApprovedSessions as $ms) {
+                $contacts->push([
+                    'type' => 'session',
+                    'room_id' => (int) $ms->id,
+                    'badge' => 'SESI TERVERIFIKASI',
+                    'name' => ($ms->topic ?? 'Sesi Bimbingan') . ' — Mentor: ' . ($ms->mentor->name ?? '-'),
+                    'subtitle' => 'Mata Kuliah: ' . ($ms->course->name ?? '-') . ' • Jadwal: ' . ($ms->session_date ?? '-'),
+                ]);
+            }
+        }
+        return view('chat.index', compact('contacts'));
+    })->name('chat.index');
+    Route::get('/chat/{type}/{id}', function (string $type, int $id) {
+        if (!in_array($type, ['partner', 'session'], true)) {
+            return redirect()->route('chat.index')->with('error', 'Ruang chat tidak valid.');
+        }
+        $user = auth()->user();
+        $uid = $user->id;
+        $role = $user->role ?? 'student';
+        $roomId = $id;
+        $roomTitle = 'Ruang Diskusi';
+        $roomSubtitle = '';
+        if ($type === 'partner') {
+            $match = \Illuminate\Support\Facades\Schema::hasTable('study_matches')
+                ? \Illuminate\Support\Facades\DB::table('study_matches')
+                    ->where('id', $id)
+                    ->whereIn('status', ['accepted', 'approved'])
+                    ->first()
+                : null;
+            if (!$match) {
+                return redirect()->route('chat.index')->with('error', 'Chat partner hanya tersedia setelah permintaan disetujui (ACC).');
+            }
+            $roomId = (int) $match->id;
+            $reqId = $match->requester_id ?? ($match->student_a_id ?? $uid);
+            $prtId = $match->partner_id ?? ($match->student_b_id ?? $uid);
+            $otherId = ((int) $reqId === (int) $uid) ? $prtId : $reqId;
+            $otherUser = \App\Models\User::find($otherId);
+            $roomTitle = 'Chat Partner: ' . ($otherUser->name ?? 'Mahasiswa');
+            $roomSubtitle = 'Topik / Mata Kuliah: ' . ($match->topic ?? 'Belajar Bersama');
+        } else {
+            $session = \App\Models\MentorSession::with(['mentor', 'course'])->find($id);
+            if (!$session) {
+                return redirect()->route('chat.index')->with('error', 'Sesi mentoring tidak ditemukan.');
+            }
+            $isOwnerMentor = ($role === 'mentor' && (int) $session->mentor_id === (int) $uid);
+            $isAdmin = ($role === 'admin');
+            $isApprovedStudent = \Illuminate\Support\Facades\Schema::hasTable('session_registrations')
+                && \Illuminate\Support\Facades\DB::table('session_registrations')
+                    ->where('student_id', $uid)
+                    ->whereIn('status', ['accepted', 'approved'])
+                    ->where(function ($q) use ($id) {
+                        $q->where('session_id', $id)->orWhere('mentor_session_id', $id);
+                    })
+                    ->exists();
+            if (!$isOwnerMentor && !$isAdmin && !$isApprovedStudent) {
+                return redirect()->route('chat.index')->with('error', 'Ruang chat sesi terbuka setelah pendaftaran disetujui atau sesi milik Anda.');
+            }
+            $roomId = (int) $session->id;
+            $roomTitle = 'Diskusi Sesi: ' . ($session->topic ?? 'Sesi Mentor');
+            $roomSubtitle = 'Mata Kuliah: ' . ($session->course->name ?? '-') . ' • Mentor: ' . ($session->mentor->name ?? '-');
+        }
+        $messages = \App\Models\ChatMessage::with('sender')
+            ->where('room_type', $type)
+            ->where('room_id', $roomId)
+            ->orderBy('created_at', 'asc')
+            ->get();
+        return view('chat.room', [
+            'type' => $type,
+            'id' => $roomId,
+            'roomType' => $type,
+            'roomId' => $roomId,
+            'roomTitle' => $roomTitle,
+            'roomSubtitle' => $roomSubtitle,
+            'messages' => $messages,
+        ]);
+    })->name('chat.show');
+    Route::post('/chat/{type}/{id}/send', function (\Illuminate\Http\Request $request, string $type, int $id) {
+        if (!in_array($type, ['partner', 'session'], true)) {
+            return redirect()->route('chat.index');
+        }
+        $validated = $request->validate([
+            'message' => 'required|string|max:2000',
+        ]);
+        \App\Models\ChatMessage::create([
+            'room_type' => $type,
+            'room_id' => $id,
+            'sender_id' => auth()->id(),
+            'message' => trim($validated['message']),
+        ]);
+        return redirect()->route('chat.show', ['type' => $type, 'id' => $id]);
+    })->name('chat.send');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::post('/admin/mentors/{mentorId}/delete-sessions', function (int $mentorId) {
+        $user = auth()->user();
+        if (!in_array($user->role ?? '', ['admin', 'kaprodi'], true)) {
+            abort(403);
+        }
+        $mentor = \App\Models\User::findOrFail($mentorId);
+        $sessionIds = \App\Models\MentorSession::where('mentor_id', $mentor->id)->pluck('id');
+        if ($sessionIds->isNotEmpty()) {
+            if (\Illuminate\Support\Facades\Schema::hasTable('session_registrations')) {
+                \Illuminate\Support\Facades\DB::table('session_registrations')
+                    ->whereIn('session_id', $sessionIds)
+                    ->delete();
+            }
+            if (\Illuminate\Support\Facades\Schema::hasTable('chat_messages')) {
+                \Illuminate\Support\Facades\DB::table('chat_messages')
+                    ->where('room_type', 'session')
+                    ->whereIn('room_id', $sessionIds)
+                    ->delete();
+            }
+            \App\Models\MentorSession::whereIn('id', $sessionIds)->delete();
+        }
+        return back()->with('success', 'Semua sesi mentoring milik ' . $mentor->name . ' berhasil dihapus.');
+    })->name('admin.mentors.delete_sessions');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/admin/students', function () {
+        $user = auth()->user();
+        if (!in_array($user->role ?? '', ['admin', 'kaprodi'], true)) {
+            abort(403);
+        }
+        $students = \App\Models\User::whereIn('role', ['student', 'user'])
+            ->orderBy('name')
+            ->get();
+        if (view()->exists('admin.students.index')) {
+            return view('admin.students.index', compact('students'));
+        }
+        return view('admin.dashboard', compact('students'));
+    })->name('admin.students.index');
+    Route::get('/admin/students/{id}', function (int $id) {
+        $user = auth()->user();
+        if (!in_array($user->role ?? '', ['admin', 'kaprodi'], true)) {
+            abort(403);
+        }
+        $student = \App\Models\User::findOrFail($id);
+        $skills = [];
+        if (class_exists(\App\Models\UserSkill::class)) {
+            $skills = \App\Models\UserSkill::with('course')
+                ->where('user_id', $student->id)
+                ->get()
+                ->map(fn($s) => $s->course->name ?? null)
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        }
+        return view('admin.students.show', compact('student', 'skills'));
+    })->name('admin.students.show');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/mentor/profile', function () {
+        $user = auth()->user();
+        if (!in_array($user->role ?? '', ['mentor', 'admin'], true)) {
+            abort(403);
+        }
+        return view('mentor.profile', [
+            'mentor' => $user,
+        ]);
+    })->name('mentor.profile.edit');
+    Route::post('/mentor/profile', function (\Illuminate\Http\Request $request) {
+        $user = auth()->user();
+        if (!in_array($user->role ?? '', ['mentor', 'admin'], true)) {
+            abort(403);
+        }
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'nim' => ['nullable', 'string', 'max:50'],
+            'email' => ['required', 'email', 'max:150', \Illuminate\Validation\Rule::unique('users', 'email')->ignore($user->id)],
+            'bio' => ['nullable', 'string', 'max:1000'],
+            'password' => ['nullable', 'string', 'min:6', 'confirmed'],
+        ]);
+        $user->name = trim($validated['name']);
+        if (\Illuminate\Support\Facades\Schema::hasColumn('users', 'nim')) {
+            $user->nim = $validated['nim'] ? trim($validated['nim']) : $user->nim;
+        }
+        $user->email = trim($validated['email']);
+        if (\Illuminate\Support\Facades\Schema::hasColumn('users', 'bio')) {
+            $user->bio = isset($validated['bio']) ? trim($validated['bio']) : null;
+        }
+        if (!empty($validated['password'])) {
+            $user->password = \Illuminate\Support\Facades\Hash::make($validated['password']);
+        }
+        $user->save();
+        return redirect()->route('mentor.profile.edit')->with('success', 'Profil mentor berhasil diperbarui.');
+    })->name('mentor.profile.update');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::post('/student/partners/skills', function (\Illuminate\Http\Request $request) {
+        $user = auth()->user();
+        $validated = $request->validate([
+            'skills_input' => ['required', 'string', 'max:500'],
+            'study_schedule' => ['nullable', 'string', 'max:255'],
+            'portfolio_file' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png,webp,doc,docx', 'max:5120'],
+        ]);
+        $rawItems = preg_split('/[,;\n]+/', $validated['skills_input']);
+        $cleanItems = collect($rawItems)
+            ->map(fn($s) => trim($s))
+            ->filter()
+            ->unique()
+            ->values();
+        if (class_exists(\App\Models\Course::class) && class_exists(\App\Models\UserSkill::class)) {
+            $skillTable = (new \App\Models\UserSkill())->getTable();
+            $skillCols = \Illuminate\Support\Facades\Schema::getColumnListing($skillTable);
+            foreach ($cleanItems as $skillName) {
+                $course = \App\Models\Course::whereRaw('LOWER(name) = ?', [mb_strtolower($skillName)])->first();
+                if (!$course) {
+                    $courseCols = \Illuminate\Support\Facades\Schema::getColumnListing((new \App\Models\Course())->getTable());
+                    $cData = ['name' => $skillName];
+                    if (in_array('code', $courseCols)) {
+                        $cData['code'] = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $skillName), 0, 6)) . rand(10, 99);
+                    }
+                    $course = \App\Models\Course::create($cData);
+                }
+                $exists = \App\Models\UserSkill::where('user_id', $user->id)
+                    ->where('course_id', $course->id)
+                    ->exists();
+                if (!$exists) {
+                    $sData = [
+                        'user_id' => $user->id,
+                        'course_id' => $course->id,
+                    ];
+                    if (in_array('skill_type', $skillCols)) {
+                        $sData['skill_type'] = 'learning';
+                    } elseif (in_array('type', $skillCols)) {
+                        $sData['type'] = 'learning';
+                    }
+                    if (in_array('level', $skillCols)) {
+                        $sData['level'] = 'intermediate';
+                    }
+                    \App\Models\UserSkill::create($sData);
+                }
+            }
+        }
+        if ($request->hasFile('portfolio_file') && \Illuminate\Support\Facades\Schema::hasColumn('users', 'portfolio_file')) {
+            $path = $request->file('portfolio_file')->store('portfolios', 'public');
+            $user->portfolio_file = $path;
+        }
+        if (!empty($validated['study_schedule']) && \Illuminate\Support\Facades\Schema::hasColumn('users', 'bio')) {
+            $baseBio = trim((string) ($user->bio ?? ''));
+            $schedLine = 'Jadwal Belajar: ' . trim($validated['study_schedule']);
+            if (!str_contains($baseBio, 'Jadwal Belajar:')) {
+                $user->bio = $baseBio !== '' ? ($baseBio . ' | ' . $schedLine) : $schedLine;
+            } else {
+                $user->bio = preg_replace('/Jadwal Belajar:[^|]*/', $schedLine, $baseBio);
+            }
+        }
+        if ($user->isDirty()) {
+            $user->save();
+        }
+        return redirect()->back()->with('success', 'Data keahlian & profil belajar Anda berhasil disimpan.');
+    })->name('student.partners.skills.save');
+});
+
+if (!function_exists('learnloop_extract_user_tokens')) {
+    function learnloop_extract_user_tokens($user): array {
+        if (!$user) return [];
+        $parts = [
+            $user->skills_summary ?? '',
+            $user->prodi ?? '',
+            $user->semester ?? '',
+            $user->bio ?? '',
+        ];
+        if (class_exists(\App\Models\UserSkill::class)) {
+            $skillNames = \App\Models\UserSkill::with('course')
+                ->where('user_id', $user->id)
+                ->get()
+                ->map(fn($s) => $s->course->name ?? '')
+                ->filter()
+                ->all();
+            $parts = array_merge($parts, $skillNames);
+        }
+        $raw = strtolower(implode(' ', $parts));
+        $raw = preg_replace('/[^a-z0-9\s,\/\-]+/i', ' ', $raw);
+        $tokens = preg_split('/[\s,\/\-]+/', $raw, -1, PREG_SPLIT_NO_EMPTY);
+        $stop = ['dan', 'atau', 'yang', 'di', 'ke', 'dari', 'untuk', 'dengan', 'pada', 'semester', 'kelas', 'prodi', 'jadwal', 'belajar', 'jam', 'wib', 'bio', 'target'];
+        return array_values(array_unique(array_filter($tokens, fn($t) => mb_strlen($t) >= 2 && !in_array($t, $stop, true))));
+    }
+}
+if (!function_exists('learnloop_profile_match_score')) {
+    function learnloop_profile_match_score($currentUser, $candidateUser, array $extraTexts = []): array {
+        $myTokens = learnloop_extract_user_tokens($currentUser);
+        if (empty($myTokens) || !$candidateUser) {
+            return ['score' => 50, 'reasons' => ['Profil dasar tersedia']];
+        }
+        $candParts = array_merge([
+            $candidateUser->skills_summary ?? '',
+            $candidateUser->prodi ?? '',
+            $candidateUser->semester ?? '',
+            $candidateUser->bio ?? '',
+        ], $extraTexts);
+        if (class_exists(\App\Models\UserSkill::class)) {
+            $candSkills = \App\Models\UserSkill::with('course')
+                ->where('user_id', $candidateUser->id)
+                ->get()
+                ->map(fn($s) => $s->course->name ?? '')
+                ->filter()
+                ->all();
+            $candParts = array_merge($candParts, $candSkills);
+        }
+        $candText = strtolower(implode(' ', $candParts));
+        $matched = [];
+        foreach ($myTokens as $tok) {
+            if (str_contains($candText, $tok)) {
+                $matched[] = $tok;
+            }
+        }
+        $reasons = [];
+        $bonus = 0;
+        if (!empty($currentUser->prodi) && !empty($candidateUser->prodi) && strtolower(trim($currentUser->prodi)) === strtolower(trim($candidateUser->prodi))) {
+            $bonus += 15;
+            $reasons[] = 'Prodi/Kelas sama';
+        }
+        if (!empty($currentUser->semester) && !empty($candidateUser->semester) && strtolower(trim($currentUser->semester)) === strtolower(trim($candidateUser->semester))) {
+            $bonus += 10;
+            $reasons[] = 'Semester sama';
+        }
+        $tokenRatio = count($myTokens) > 0 ? (count($matched) / count($myTokens)) : 0;
+        $rawScore = (int) round(45 + ($tokenRatio * 40) + $bonus);
+        $score = max(35, min(99, $rawScore));
+        if (!empty($matched)) {
+            $reasons[] = 'Cocok: ' . implode(', ', array_slice($matched, 0, 4));
+        } elseif (empty($reasons)) {
+            $reasons[] = 'Rekomendasi umum';
+        }
+        return ['score' => $score, 'reasons' => $reasons];
+    }
+}
+// --- Edit Profil Mahasiswa ---
+Route::middleware('auth')->group(function () {
+    Route::get('/profil/edit', [\App\Http\Controllers\StudentProfileController::class, 'edit'])->name('student.profile.edit');
+    Route::put('/profil/edit', [\App\Http\Controllers\StudentProfileController::class, 'update'])->name('student.profile.update');
+});
